@@ -2,6 +2,7 @@
 
 #include "ffmpeg.hpp"
 #include "ffmpeg_helpers.hpp"
+#include "data_stream.hpp"
 
 #include <godot_cpp/classes/audio_stream.hpp>
 #include <godot_cpp/classes/audio_stream_playback.hpp>
@@ -54,6 +55,7 @@ class AudioStreamFFmpeg : public AudioStream {
 	AudioStreamFFmpeg() = default;
 	~AudioStreamFFmpeg();
 
+	int open_stream(DataStream* stream, int stream_index = -1);
 	int open(const String& path, int stream_index = -1);
 	void close();
 	inline bool is_open() const { return loaded; }

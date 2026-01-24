@@ -1,0 +1,125 @@
+extends DataStream
+class_name HttpDataStream
+
+var _client: HTTPClient
+var _host: String
+var _port: int
+var _path: String
+var _buffer: PackedByteArray = []
+var _use_http: bool = false
+var _sceneTree: SceneTree
+
+func open_stream(url: String) -> Error:
+	var uri: Dictionary = URI.parse_url(url)
+	_host = uri.host
+	_port = uri.port if uri.port != 0 else 443 if uri.proto == "https" else 80
+	_path = uri.path
+	_client = HTTPClient.new()
+	_client.blocking_mode_enabled = false
+	_sceneTree = Engine.get_main_loop()
+	print("Connecting to host %s on port %d" % [_host, _port])
+	var res: Error = _client.connect_to_host(_host, _port, TLSOptions.client())
+	assert(res == OK)
+	
+	var status: HTTPClient.Status = _client.get_status()
+	while status == HTTPClient.STATUS_CONNECTING or status == HTTPClient.STATUS_RESOLVING:
+		res = _client.poll()
+		await _sceneTree.process_frame
+		status = _client.get_status()
+	
+	assert(_client.get_status() == HTTPClient.STATUS_CONNECTED)
+	
+	print("Connected to server, sending request for %s" % _path)
+	
+	var headers = [
+		"User-Agent: Godot/1.0 (Godot)",
+		"Accept: */*"
+	]
+	
+	res = _client.request(HTTPClient.METHOD_GET, _path, headers)
+	assert(res == OK)
+	
+	status = _client.get_status()
+	while status == HTTPClient.STATUS_REQUESTING:
+		res = _client.poll()
+		await _sceneTree.process_frame
+		status = _client.get_status()
+	
+	print("Received response...")
+	
+	assert(status == HTTPClient.STATUS_BODY or status == HTTPClient.STATUS_CONNECTED)
+	
+	if not _client.has_response():
+		_client.close()
+		return ERR_CANT_OPEN
+		
+	headers = _client.get_response_headers_as_dictionary()
+	if _client.is_response_chunked():
+		_use_http = true
+		print("Response chunked, using http methods...")
+	elif _client.get_response_body_length() > 0:
+		_use_http = true
+		print("Response normal, using http methods...")
+	
+	if !_use_http:
+		print("Response is Streamed, using stream methods...")
+	
+	is_ready = true
+	
+	print("Returning OK....")
+	return OK
+
+func close_stream() -> void:
+	_client.close()
+
+func _read_http(size: int) -> bool:
+	if _buffer.size() > size:
+		return true
+	if _client.get_status() == HTTPClient.STATUS_DISCONNECTED:
+		return false
+	var res: Error = _client.poll()
+	if res != OK:
+		return true
+	var chunk: PackedByteArray = _client.read_response_body_chunk()
+	_buffer.append_array(chunk)
+	return true
+
+func _read_stream(size: int) -> bool:
+	if _buffer.size() > size:
+		return true
+	if _client.get_status() == HTTPClient.STATUS_DISCONNECTED:
+		return false
+	var res: Error = _client.poll()
+	if res != OK:
+		return true
+	
+	var avail_bytes: int = _client.connection.get_available_bytes()
+	if avail_bytes > 0:
+		var data: Array = _client.connection.get_data(avail_bytes)
+		if data[0] == OK:
+			var chunk: PackedByteArray = data[1]
+			_buffer.append_array(chunk)
+	return true
+
+func _read_data(size: int) -> PackedByteArray:
+	print("FFmpeg requested data from us.")
+	var res: bool
+	var data: PackedByteArray
+	if _use_http:
+		print("Attempting to read data from http methods.")
+		res = _read_http(size)
+	else:
+		print("Attempting to read data from stream methods.")
+		res = _read_stream(size)
+	if res and _buffer.size() >= size:
+		print("Reading successfully completed, new size of buffer: %d, requested size %d" % [_buffer.size(), size])
+		data = _buffer.slice(0,size-1)
+		print("Returning data packet of %d size." % data.size())
+		_buffer = _buffer.slice(size)
+		print("Buffer is now of size %d" % _buffer.size())
+		return data
+	elif !res:
+		return data
+	else:
+		await _sceneTree.process_frame
+		return await _read_data(size)

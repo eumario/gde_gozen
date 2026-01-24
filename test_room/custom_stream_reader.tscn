@@ -1,0 +1,50 @@
+[gd_scene load_steps=2 format=3 uid="uid://ctrauwrnmi8ii"]
+
+[ext_resource type="Script" uid="uid://dlgj8lel8fk34" path="res://custom_stream_reader.gd" id="1_0w2mg"]
+
+[node name="CustomStreamReader" type="Control"]
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+script = ExtResource("1_0w2mg")
+
+[node name="GridContainer" type="GridContainer" parent="."]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+columns = 2
+
+[node name="Label" type="Label" parent="GridContainer"]
+layout_mode = 2
+text = "Address:"
+
+[node name="WebAddress" type="LineEdit" parent="GridContainer"]
+unique_name_in_owner = true
+layout_mode = 2
+
+[node name="Connect" type="Button" parent="GridContainer"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "Connect"
+
+[node name="Disconnect" type="Button" parent="GridContainer"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "Disconnect"
+
+[node name="Label2" type="Label" parent="GridContainer"]
+layout_mode = 2
+text = "Packet Size:"
+
+[node name="PacketSize" type="Label" parent="GridContainer"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "0b"
+
+[node name="AudioStreamPlayer" type="AudioStreamPlayer" parent="."]

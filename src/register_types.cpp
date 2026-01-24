@@ -10,6 +10,8 @@ void initialize_gozen_library_init_module(ModuleInitializationLevel p_level) {
 
 	ClassDB::register_class<AudioStreamFFmpeg>();
 	ClassDB::register_class<AudioStreamFFmpegPlayback>();
+
+	ClassDB::register_class<DataStream>();
 }
 
 void uninitialize_gozen_library_init_module(ModuleInitializationLevel p_level) {

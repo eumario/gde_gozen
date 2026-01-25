@@ -152,7 +152,11 @@ func set_video_path(new_path: String) -> void:
 	else:
 		video.disable_debug()
 
-	_video_thread = WorkerThreadPool.add_task(_open_video)
+	if path.begins_with("http"):
+		_video_thread = -2
+		_open_video()
+	else:
+		_video_thread = WorkerThreadPool.add_task(_open_video)
 
 	if enable_audio:
 		_open_audio()
@@ -320,7 +324,7 @@ func _process(delta: float) -> void:
 				next_frame(true)
 				_skips -= 1
 			next_frame()
-	elif _video_thread != -1:
+	elif _video_thread != -1 and !path.begins_with("http"):
 		var error: int = WorkerThreadPool.wait_for_task_completion(_video_thread)
 
 		if error != OK:
@@ -510,6 +514,7 @@ func duration_to_formatted_string(duration_in_seconds: float) -> String:
 		return "%02d:%02d" % [minutes, seconds]
 	return "%02d:%02d:%02d" % [hours, minutes, seconds]
 
+
 func _open_video() -> void:
 	if path.begins_with("https://") or path.begins_with("http://"):
 		_current_http_stream = HttpDataStream.new()
@@ -518,8 +523,16 @@ func _open_video() -> void:
 
 		if err != OK:
 			printerr("Failed to connect to HTTP stream!")
+			return
 		elif video.open_stream(_current_http_stream) != OK:
 			printerr("Failed to open video stream from http(s)!")
+			return
+
+		_video_thread = -1
+		_update_video(video)
+
+		if enable_auto_play:
+			play()
 	elif video.open(path):
 		printerr("Error opening video!")
 

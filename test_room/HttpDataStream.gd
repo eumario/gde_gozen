@@ -18,7 +18,10 @@ func open_stream(url: String) -> Error:
 	_client.blocking_mode_enabled = false
 	_sceneTree = Engine.get_main_loop()
 	print("Connecting to host %s on port %d" % [_host, _port])
-	var res: Error = _client.connect_to_host(_host, _port, TLSOptions.client())
+
+	var tls_options: TLSOptions = TLSOptions.client() if uri.proto == "https" else null
+	var res: Error = _client.connect_to_host(_host, _port, tls_options)
+
 	assert(res == OK)
 	
 	var status: HTTPClient.Status = _client.get_status()

@@ -19,46 +19,50 @@ AudioStreamFFmpeg::~AudioStreamFFmpeg() {
 }
 
 int AudioStreamFFmpeg::open_stream(DataStream* stream, int stream_index) {
-	_log("[C++] Attempting to open stream...");
-	mutex = memnew(Mutex);
-	mutex->lock();
+	if (loaded)
+		return _log_err("Already open");
+	if (!stream)
+		return _log_err("DataStream is null");
+
+	current_data_stream = Ref<DataStream>(stream);
+
 	AVFormatContext* temp_format_ctx = nullptr;
+	file_path = "data_stream_input";
 	AVDictionary* options = nullptr;
 	
 	if (use_icy) {
 		av_dict_set(&options, "icy", "1", 0);
 	}
 
-	_log("[C++] Allocating buffer...");
 	unsigned char* avio_ctx_buffer = (unsigned char*)av_malloc(stream->buffer_size);
-	_log("[C++] Creating initial context...");
+
+	if (!avio_ctx_buffer)
+		return _log_err("Failed to allocate AVIO buffer");
+
 	avio_ctx = make_unique_ffmpeg<AVIOContext, AVIOContextDeleter>(
 		avio_alloc_context(avio_ctx_buffer, stream->buffer_size, 0, stream, &DataStream::read_buffer_packet, nullptr, nullptr));
 	
-	_log("[C++] Validating avio_ctx....");
 	if (!avio_ctx) {
-		_log("[C++] avio_ctx failed to create!");
 		av_free(avio_ctx_buffer);
-		_log("[C++] freed avio_ctx_buffer.");
-		mutex->unlock();
 		return _log_err("Failed to create avio_ctx");
 	}
 
+	if (!(temp_format_ctx = avformat_alloc_context()))
+		return _log_err("Faled to allocate AVFormatContext");
+
 	temp_format_ctx->pb = avio_ctx.get();
-	_log("[C++] Attempting to open AVFormat...");
+
 	if (avformat_open_input(&temp_format_ctx, nullptr, nullptr, nullptr) != 0) {
-		mutex->unlock();
+		avformat_free_context(temp_format_ctx);
 		return _log_err("Failed to open input from DataStream.");
 	}
 
 	av_format_ctx = make_unique_ffmpeg<AVFormatContext, AVFormatCtxInputDeleter>(temp_format_ctx);
-	_log("[C++] Attempting to find stream info...");
 	if (avformat_find_stream_info(av_format_ctx.get(), NULL)) {
 		mutex->unlock();
 		return _log_err("Couldn't find stream info");
 	}
 
-	_log("[C++] Attempting to find Audio Stream...");
 	if (stream_index == -1) {
 		for (int i = 0; i < av_format_ctx->nb_streams; i++) {
 			AVCodecParameters* params = av_format_ctx->streams[i]->codecpar;
@@ -74,16 +78,13 @@ int AudioStreamFFmpeg::open_stream(DataStream* stream, int stream_index) {
 		if (av_codec_params->codec_type == AVMEDIA_TYPE_AUDIO)
 			av_stream = av_format_ctx->streams[stream_index];
 	} else {
-		mutex->unlock();
 		return _log_err("Invalid stream index");
 	}
 
 	if (!av_stream) {
-		mutex->unlock();
 		return _log_err("No audio stream found");
 	}
 
-	_log("[C++] Attempting to get length of stream...");
 	// Getting the length (average)
 	if (av_stream->duration != AV_NOPTS_VALUE) {
 		length = av_stream->duration * av_q2d(av_stream->time_base);
@@ -91,7 +92,6 @@ int AudioStreamFFmpeg::open_stream(DataStream* stream, int stream_index) {
 		length = av_format_ctx->duration / (double)AV_TIME_BASE;
 	}
 
-	_log("[C++] Discarding all non-audio streams...");
 	// Discard all non-audio streams.
 	for (int i = 0; i < av_format_ctx->nb_streams; i++) {
 		AVCodecParameters* av_codec_params = av_format_ctx->streams[i]->codecpar;
@@ -103,30 +103,23 @@ int AudioStreamFFmpeg::open_stream(DataStream* stream, int stream_index) {
 	}
 
 	if (!av_stream) {
-		mutex->unlock();
 		return _log_err("No audio stream found");
 	}
 
-	_log("[C++] Attempting to find audio codec...");
 	const AVCodec* codec = avcodec_find_decoder(av_stream->codecpar->codec_id);
 	if (!codec) {
-		mutex->unlock();
 		return _log_err("Couldn't find decoder");
 	}
 
-	_log("[C++] Attempting to create Audio Codec Context...");
 	av_codec_ctx = make_unique_ffmpeg<AVCodecContext, AVCodecCtxDeleter>(avcodec_alloc_context3(codec));
 	if (!av_codec_ctx) {
-		mutex->unlock();
 		return _log_err("Couldn't allocate codec context");
 	} else if (avcodec_parameters_to_context(av_codec_ctx.get(), av_stream->codecpar)) {
-		mutex->unlock();
 		return _log_err("Couldn't initialize codec context");
 	}
 
 	av_codec_ctx->request_sample_fmt = AV_SAMPLE_FMT_S16;
 	if (avcodec_open2(av_codec_ctx.get(), codec, nullptr)) {
-		mutex->unlock();
 		return _log_err("Couldn't open audio codec");
 	}
 
@@ -142,13 +135,10 @@ int AudioStreamFFmpeg::open_stream(DataStream* stream, int stream_index) {
 									   &av_codec_ctx->ch_layout, av_codec_ctx->sample_fmt, sample_rate, 0, nullptr);
 	swr_ctx = make_unique_ffmpeg<SwrContext, SwrCtxDeleter>(temp_swr_ctx);
 	if (response < 0 || swr_init(swr_ctx.get()) < 0) {
-		mutex->unlock();
 		return _log_err("Failed to initialize SWR");
 	}
 
 	loaded = true;
-	mutex->unlock();
-	_log("[C++] Successfully initialzied AudioStreamFFmpeg...");
 	return 0;
 }
 

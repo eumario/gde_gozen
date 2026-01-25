@@ -60,6 +60,7 @@ func open_stream(url: String) -> Error:
 		return ERR_CANT_OPEN
 		
 	headers = _client.get_response_headers_as_dictionary()
+	print(JSON.stringify(headers,"\t"))
 
 	if _client.is_response_chunked():
 		_use_http = true
@@ -135,11 +136,14 @@ func _read_data(size: int) -> PackedByteArray:
 					_buffer.append_array(data_arr[1])
 		
 		OS.delay_msec(1) 
-
+	
+	print("Size: ", size)
 	size = mini(size, _buffer.size())
+	print("Min Size: ", size)
 
 	var data = _buffer.slice(0, size)
 
 	_buffer = _buffer.slice(size)
+	print("Returning %d bytes, with a left over buffer size of %d" % [data.size(), _buffer.size()])
 	
 	return data

@@ -43,6 +43,8 @@ class AudioStreamFFmpeg : public AudioStream {
 
 	Mutex *mutex; // We need thread safety
 
+	Ref<DataStream> current_data_stream;
+
 	String file_path;
 
 	static inline void _log(String message) { UtilityFunctions::print("GoZenAudioStream: ", message, "."); }

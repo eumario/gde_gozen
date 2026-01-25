@@ -16,6 +16,7 @@ func _connect_to_server() -> void:
 	if url == "":
 		return
 	stream = HttpDataStream.new()
+	
 	var res: Error = await stream.open_stream(url)
 	print("Open Stream completed.")
 	if res != OK:

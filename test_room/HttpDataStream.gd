@@ -9,14 +9,20 @@ var _buffer: PackedByteArray = []
 var _use_http: bool = false
 var _sceneTree: SceneTree
 
+
+
 func open_stream(url: String) -> Error:
 	var uri: Dictionary = URI.parse_url(url)
+
 	_host = uri.host
 	_port = uri.port if uri.port != 0 else 443 if uri.proto == "https" else 80
 	_path = uri.path
+
 	_client = HTTPClient.new()
 	_client.blocking_mode_enabled = false
+
 	_sceneTree = Engine.get_main_loop()
+
 	print("Connecting to host %s on port %d" % [_host, _port])
 
 	var tls_options: TLSOptions = TLSOptions.client() if uri.proto == "https" else null
@@ -25,31 +31,28 @@ func open_stream(url: String) -> Error:
 	assert(res == OK)
 	
 	var status: HTTPClient.Status = _client.get_status()
+
 	while status == HTTPClient.STATUS_CONNECTING or status == HTTPClient.STATUS_RESOLVING:
 		res = _client.poll()
 		await _sceneTree.process_frame
 		status = _client.get_status()
 	
 	assert(_client.get_status() == HTTPClient.STATUS_CONNECTED)
-	
 	print("Connected to server, sending request for %s" % _path)
 	
-	var headers = [
-		"User-Agent: Godot/1.0 (Godot)",
-		"Accept: */*"
-	]
+	var headers = ["User-Agent: Godot/1.0 (Godot)", "Accept: */*"]
 	
 	res = _client.request(HTTPClient.METHOD_GET, _path, headers)
 	assert(res == OK)
 	
 	status = _client.get_status()
+
 	while status == HTTPClient.STATUS_REQUESTING:
 		res = _client.poll()
 		await _sceneTree.process_frame
 		status = _client.get_status()
 	
 	print("Received response...")
-	
 	assert(status == HTTPClient.STATUS_BODY or status == HTTPClient.STATUS_CONNECTED)
 	
 	if not _client.has_response():
@@ -57,6 +60,7 @@ func open_stream(url: String) -> Error:
 		return ERR_CANT_OPEN
 		
 	headers = _client.get_response_headers_as_dictionary()
+
 	if _client.is_response_chunked():
 		_use_http = true
 		print("Response chunked, using http methods...")
@@ -72,8 +76,10 @@ func open_stream(url: String) -> Error:
 	print("Returning OK....")
 	return OK
 
+
 func close_stream() -> void:
 	_client.close()
+
 
 func _read_http(size: int) -> bool:
 	if _buffer.size() > size:
@@ -86,6 +92,7 @@ func _read_http(size: int) -> bool:
 	var chunk: PackedByteArray = _client.read_response_body_chunk()
 	_buffer.append_array(chunk)
 	return true
+
 
 func _read_stream(size: int) -> bool:
 	if _buffer.size() > size:
@@ -104,25 +111,35 @@ func _read_stream(size: int) -> bool:
 			_buffer.append_array(chunk)
 	return true
 
+
 func _read_data(size: int) -> PackedByteArray:
-	print("FFmpeg requested data from us.")
-	var res: bool
-	var data: PackedByteArray
-	if _use_http:
-		print("Attempting to read data from http methods.")
-		res = _read_http(size)
-	else:
-		print("Attempting to read data from stream methods.")
-		res = _read_stream(size)
-	if res and _buffer.size() >= size:
-		print("Reading successfully completed, new size of buffer: %d, requested size %d" % [_buffer.size(), size])
-		data = _buffer.slice(0,size-1)
-		print("Returning data packet of %d size." % data.size())
-		_buffer = _buffer.slice(size)
-		print("Buffer is now of size %d" % _buffer.size())
-		return data
-	elif !res:
-		return data
-	else:
-		await _sceneTree.process_frame
-		return await _read_data(size)
+	while _buffer.size() < size:
+		var status = _client.get_status()
+
+		if status in [HTTPClient.STATUS_DISCONNECTED, HTTPClient.STATUS_CONNECTION_ERROR]:
+			break
+		elif _client.poll() != OK:
+			break
+		elif _use_http:
+			var chunk: PackedByteArray = _client.read_response_body_chunk()
+
+			if chunk.size() > 0:
+				_buffer.append_array(chunk)
+		else:
+			var available_byte_size: int = _client.connection.get_available_bytes()
+
+			if available_byte_size > 0:
+				var data_arr = _client.connection.get_data(available_byte_size)
+
+				if data_arr[0] == OK:
+					_buffer.append_array(data_arr[1])
+		
+		OS.delay_msec(1) 
+
+	size = mini(size, _buffer.size())
+
+	var data = _buffer.slice(0, size)
+
+	_buffer = _buffer.slice(size)
+	
+	return data

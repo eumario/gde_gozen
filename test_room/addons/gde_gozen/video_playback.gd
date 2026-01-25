@@ -50,6 +50,8 @@ var audio_streams: PackedInt32Array = [] ## List of audio streams in the video f
 var subtitle_streams: PackedInt32Array = [] ## List of subtitle streams in the video file.
 var chapters: Array[Chapter] = [] ## List of chapters in the video file.
 
+var _current_http_stream: HttpDataStream
+
 var _time_elapsed: float = 0.
 var _frame_time: float = 0
 var _skips: int = 0
@@ -508,9 +510,17 @@ func duration_to_formatted_string(duration_in_seconds: float) -> String:
 		return "%02d:%02d" % [minutes, seconds]
 	return "%02d:%02d:%02d" % [hours, minutes, seconds]
 
-
 func _open_video() -> void:
-	if video.open(path):
+	if path.begins_with("https://") or path.begins_with("http://"):
+		_current_http_stream = HttpDataStream.new()
+
+		var err: int = await _current_http_stream.open_stream(path)
+
+		if err != OK:
+			printerr("Failed to connect to HTTP stream!")
+		elif video.open_stream(_current_http_stream) != OK:
+			printerr("Failed to open video stream from http(s)!")
+	elif video.open(path):
 		printerr("Error opening video!")
 
 

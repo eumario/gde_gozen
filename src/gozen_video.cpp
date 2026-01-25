@@ -308,6 +308,302 @@ int GoZenVideo::open(const String& video_path) {
 	return OK;
 }
 
+
+int GoZenVideo::open_stream(DataStream* stream) {
+	if (loaded)
+		return _log_err("Already open");
+	if (!stream)
+		return _log_err("DataStream is null");
+
+	current_data_stream = Ref<DataStream>(stream);
+
+	AVFormatContext* temp_format_ctx = nullptr;
+    path = "data_stream_input";
+    resolution = Vector2i(0, 0);
+
+    unsigned char* avio_ctx_buffer = (unsigned char*)av_malloc(FFmpeg::AVIO_CTX_BUFFER_SIZE);
+
+    if (!avio_ctx_buffer)
+        return _log_err("Failed to allocate AVIO buffer");
+
+    avio_ctx = make_unique_ffmpeg<AVIOContext, AVIOContextDeleter>(
+        avio_alloc_context(avio_ctx_buffer, FFmpeg::AVIO_CTX_BUFFER_SIZE, 0, stream,
+                           &DataStream::read_buffer_packet, nullptr, nullptr));
+
+    if (!avio_ctx) {
+        av_free(avio_ctx_buffer);
+        return _log_err("Failed to create avio_ctx");
+    }
+
+    if (!(temp_format_ctx = avformat_alloc_context()))
+        return _log_err("Failed to allocate AVFormatContext");
+
+    temp_format_ctx->pb = avio_ctx.get();
+
+    if (avformat_open_input(&temp_format_ctx, nullptr, nullptr, nullptr) != 0) {
+        avformat_free_context(temp_format_ctx); 
+        return _log_err("Failed to open input from DataStream");
+    }
+
+    av_format_ctx = make_unique_ffmpeg<AVFormatContext, AVFormatCtxInputDeleter>(temp_format_ctx);
+    avformat_find_stream_info(av_format_ctx.get(), NULL);
+
+	for (int i = 0; i < av_format_ctx->nb_streams; i++) {
+		AVCodecParameters* av_codec_params = av_format_ctx->streams[i]->codecpar;
+
+		if (!avcodec_find_decoder(av_codec_params->codec_id)) {
+			av_format_ctx->streams[i]->discard = AVDISCARD_ALL;
+			continue;
+		} else if (av_codec_params->codec_type == AVMEDIA_TYPE_VIDEO &&
+				   !(av_format_ctx->streams[i]->disposition & AV_DISPOSITION_ATTACHED_PIC)) {
+			av_stream = av_format_ctx->streams[i];
+			resolution.x = av_codec_params->width;
+			resolution.y = av_codec_params->height;
+			color_profile = av_codec_params->color_primaries;
+
+			AVDictionaryEntry* rotate_tag = av_dict_get(av_stream->metadata, "rotate", nullptr, 0);
+			rotation = rotate_tag ? atoi(rotate_tag->value) : 0;
+
+			if (rotation == 0) { // Check modern rotation detecting.
+				for (int i = 0; i < av_stream->codecpar->nb_coded_side_data; ++i) {
+					const AVPacketSideData* side_data = &av_stream->codecpar->coded_side_data[i];
+
+					if (side_data->type == AV_PKT_DATA_DISPLAYMATRIX && side_data->size == sizeof(int32_t) * 9)
+						rotation = av_display_rotation_get(reinterpret_cast<const int32_t*>(side_data->data));
+				}
+			}
+			continue;
+		}
+
+		av_format_ctx->streams[i]->discard = AVDISCARD_ALL;
+	}
+
+	// Get all streams.
+	video_streams = PackedInt32Array();
+	audio_streams = PackedInt32Array();
+	subtitle_streams = PackedInt32Array();
+
+	for (int i = 0; i < av_format_ctx->nb_streams; i++) {
+		AVCodecParameters* av_codec_params = av_format_ctx->streams[i]->codecpar;
+
+		if (!avcodec_find_decoder(av_codec_params->codec_id))
+			continue;
+
+		if (av_codec_params->codec_type == AVMEDIA_TYPE_VIDEO &&
+			!(av_format_ctx->streams[i]->disposition & AV_DISPOSITION_ATTACHED_PIC))
+			video_streams.append(i);
+		else if (av_codec_params->codec_type == AVMEDIA_TYPE_AUDIO)
+			audio_streams.append(i);
+		else if (av_codec_params->codec_type == AVMEDIA_TYPE_SUBTITLE)
+			subtitle_streams.append(i);
+	}
+
+	// Setup Decoder codec context.
+	const AVCodec* av_codec = avcodec_find_decoder(av_stream->codecpar->codec_id);
+	if (!av_codec) {
+		close();
+		return _log_err("Couldn't find decoder");
+	}
+
+	// Allocate codec context for decoder.
+	av_codec_ctx = make_unique_ffmpeg<AVCodecContext, AVCodecCtxDeleter>(avcodec_alloc_context3(av_codec));
+	if (av_codec_ctx == NULL) {
+		close();
+		return _log_err("Failed alloc codec");
+	}
+
+	// Copying parameters.
+	if (avcodec_parameters_to_context(av_codec_ctx.get(), av_stream->codecpar)) {
+		close();
+		return _log_err("Couldn't init codec");
+	}
+
+	FFmpeg::enable_multithreading(av_codec_ctx.get(), av_codec);
+
+	// Open codec - Video.
+	if (avcodec_open2(av_codec_ctx.get(), av_codec, NULL)) {
+		close();
+		return _log_err("Couldn't open codec");
+	}
+
+	// Adjust resolution according to the aspect ratio.
+	sar = av_q2d(av_stream->codecpar->sample_aspect_ratio);
+	actual_resolution = resolution;
+
+	if (sar > 1.0)
+		resolution.x *= sar;
+	else if (sar != 0.0 && sar != 1.0)
+		resolution.x /= sar;
+
+	if (av_stream->start_time != AV_NOPTS_VALUE)
+		start_time_video = (int64_t)(av_stream->start_time * stream_time_base_video);
+	else
+		start_time_video = 0;
+
+	// Getting some data out of first frame.
+	av_packet = make_unique_avpacket();
+	av_frame = make_unique_avframe();
+	av_sws_frame = make_unique_avframe();
+
+	if (!av_packet || !av_frame || !av_sws_frame) {
+		close();
+		return _log_err("Couldn't alloc packed/frames");
+	}
+
+	avcodec_flush_buffers(av_codec_ctx.get());
+	bool duration_from_bitrate = av_format_ctx->duration_estimation_method == AVFMT_DURATION_FROM_BITRATE;
+
+	if (duration_from_bitrate) {
+		close();
+		return _log_err("Invalid video");
+	}
+
+	int response = 0;
+	int attempts = 0;
+
+	while (true) {
+		response = FFmpeg::get_frame(av_format_ctx.get(), av_codec_ctx.get(), av_stream->index, av_frame.get(),
+									 av_packet.get());
+
+		if (response == 0)
+			break;
+		else if (response == AVERROR(EAGAIN) || response == AVERROR(EWOULDBLOCK)) {
+			if (attempts > 10) {
+				FFmpeg::print_av_error("Reached max attempts trying to get first frame!", response);
+				break;
+			}
+
+			attempts++;
+		} else if (response == AVERROR_EOF) {
+			FFmpeg::print_av_error("Reached EOF trying to get first frame!", response);
+			break;
+		} else {
+			FFmpeg::print_av_error("Something went wrong getting first frame!", response);
+			break;
+		}
+	}
+
+	// Checking for interlacing and what type of interlacing.
+	if (av_frame->flags & AV_FRAME_FLAG_INTERLACED)
+		interlaced = av_frame->flags & AV_FRAME_FLAG_TOP_FIELD_FIRST ? 1 : 2;
+
+	// Checking color range.
+	full_color_range = av_frame->color_range == AVCOL_RANGE_JPEG;
+
+	// Getting frame rate.
+	// - Average framerate.
+	if (av_stream->avg_frame_rate.num > 0 && av_stream->avg_frame_rate.den > 0) {
+		double avg_rate = av_q2d(av_stream->avg_frame_rate);
+
+		if (avg_rate > 0.1)
+			framerate = avg_rate;
+	}
+
+	// - Real framerate (not always correct).
+	if (framerate <= 0.1 && av_stream->r_frame_rate.num > 0 && av_stream->r_frame_rate.den > 0) {
+		double r_rate = av_q2d(av_stream->r_frame_rate);
+
+		if (r_rate > 0.1)
+			framerate = r_rate;
+	}
+
+	// - Guess the framerate.
+	if (framerate <= 0.1) {
+		AVRational guessed_rate_q = av_guess_frame_rate(av_format_ctx.get(), av_stream, av_frame.get());
+		double guessed_rate = av_q2d(guessed_rate_q);
+
+		if (guessed_rate > 0.1)
+			framerate = guessed_rate;
+	}
+
+	// - Make sure we have a valid framerate after all checks.
+	if (framerate <= 0) {
+		close();
+		return _log_err("Invalid framerate (could not be determined)");
+	}
+
+	// Setting variables.
+	average_frame_duration = 10000000.0 / framerate; // eg. 1 sec / 25 fps = 400.000 ticks (40ms).
+	stream_time_base_video = av_q2d(av_stream->time_base) * 1000.0 * 10000.0; // Converting timebase to ticks.
+
+	// Check for alpha layer.
+	has_alpha = (av_frame->format == AV_PIX_FMT_YUVA420P || av_frame->format == AV_PIX_FMT_YUVA444P ||
+				 av_frame->format == AV_PIX_FMT_ARGB || av_frame->format == AV_PIX_FMT_BGRA ||
+				 av_frame->format == AV_PIX_FMT_ABGR || av_frame->format == AV_PIX_FMT_RGBA);
+
+	pixel_format = av_get_pix_fmt_name((AVPixelFormat)av_frame->format);
+	_log(String("Selected pixel format is: ") + pixel_format);
+
+	// Preparing the data images.
+	bool is_natively_supported = (av_frame->format == AV_PIX_FMT_YUV420P || av_frame->format == AV_PIX_FMT_YUVJ420P ||
+								  av_frame->format == AV_PIX_FMT_YUVA420P);
+
+	if (is_natively_supported) {
+		padding = av_frame->linesize[0] - resolution.x;
+		y_data = Image::create_empty(av_frame->linesize[0], resolution.y, false, Image::FORMAT_R8);
+		u_data = Image::create_empty(av_frame->linesize[1], resolution.y / 2, false, Image::FORMAT_R8);
+		v_data = Image::create_empty(av_frame->linesize[2], resolution.y / 2, false, Image::FORMAT_R8);
+
+		if (has_alpha)
+			a_data = Image::create_empty(av_frame->linesize[3], resolution.y, false, Image::FORMAT_R8);
+	} else {
+		AVPixelFormat new_format = has_alpha ? AV_PIX_FMT_YUVA420P : AV_PIX_FMT_YUV420P;
+
+		using_sws = true;
+		sws_ctx = make_unique_ffmpeg<SwsContext, SwsCtxDeleter>(
+			sws_getContext(resolution.x, resolution.y, (AVPixelFormat)av_frame->format, resolution.x, resolution.y,
+						   new_format, sws_flag, NULL, NULL, NULL));
+
+		// We will use av_hw_frame to convert the frame data to as we won't use it anyway without hw decoding.
+		av_sws_frame = make_unique_avframe();
+		sws_scale_frame(sws_ctx.get(), av_sws_frame.get(), av_frame.get());
+
+		// NOTE: It's possible that linesize is empty so we should switch to resolution.x and to resolution.x / 2.
+		// If that's the case, padding is automatically 0 due to how SWR works.
+		padding = av_sws_frame->linesize[0] - resolution.x;
+		y_data = Image::create_empty(av_sws_frame->linesize[0], resolution.y, false, Image::FORMAT_R8);
+		u_data = Image::create_empty(av_sws_frame->linesize[1], resolution.y / 2, false, Image::FORMAT_R8);
+		v_data = Image::create_empty(av_sws_frame->linesize[2], resolution.y / 2, false, Image::FORMAT_R8);
+
+		if (has_alpha)
+			a_data = Image::create_empty(av_sws_frame->linesize[3], resolution.y, false, Image::FORMAT_R8);
+
+		av_frame_unref(av_sws_frame.get());
+	}
+
+	duration = av_format_ctx->duration;
+	if (av_stream->duration == AV_NOPTS_VALUE || duration_from_bitrate) {
+		if (duration == AV_NOPTS_VALUE || duration_from_bitrate) {
+			close();
+			return _log_err("Invalid video duration");
+		} else {
+			AVRational temp_rational = AVRational{1, AV_TIME_BASE};
+			if (temp_rational.num != av_stream->time_base.num || temp_rational.num != av_stream->time_base.num)
+				duration =
+					std::ceil(static_cast<double>(duration) * av_q2d(temp_rational) / av_q2d(av_stream->time_base));
+		}
+
+		av_stream->duration = duration;
+	}
+
+	if (av_stream->nb_frames > 0)
+		frame_count = av_stream->nb_frames;
+	else
+		frame_count = static_cast<int>(
+			std::round((static_cast<double>(duration) / static_cast<double>(AV_TIME_BASE)) * framerate));
+
+	if (av_packet)
+		av_packet_unref(av_packet.get());
+	if (av_frame)
+		av_frame_unref(av_frame.get());
+
+	loaded = true;
+	seek_frame(0);
+
+	return OK;
+}
+
+
 void GoZenVideo::close() {
 	_log("Closing video file on path: " + path);
 	loaded = false;
@@ -552,6 +848,7 @@ int GoZenVideo::_seek_frame(int frame_nr) {
 
 void GoZenVideo::_bind_methods() {
 	BIND_METHOD_ARGS(open, "video_path");
+	BIND_METHOD_ARGS(open_stream, "stream");
 
 	BIND_METHOD(is_open);
 

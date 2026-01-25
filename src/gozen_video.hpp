@@ -2,6 +2,7 @@
 
 #include "ffmpeg.hpp"
 #include "ffmpeg_helpers.hpp"
+#include "data_stream.hpp"
 
 #include <cmath>
 #include <cstdint>
@@ -38,6 +39,8 @@ class GoZenVideo : public Resource {
 	enum AVColorPrimaries color_profile;
 
 	BufferData buffer_data;
+
+	Ref<DataStream> current_data_stream;
 
 	// Default variable types.
 	int current_frame = 0;
@@ -108,6 +111,7 @@ class GoZenVideo : public Resource {
 	~GoZenVideo() { close(); }
 
 	int open(const String& video_path);
+	int open_stream(DataStream* stream);
 	void close();
 
 	inline bool is_open() const { return loaded; }
